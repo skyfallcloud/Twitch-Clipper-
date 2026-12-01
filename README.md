@@ -100,7 +100,7 @@ Valide le MP4 et sa légende avant de programmer une publication. Le [guide Plug
 
 ## Revue éditoriale locale
 
-Après chaque nouveau lot, le clipper génère automatiquement `editorial.md` (à relire) et `editorial.json` (structuré). Aucun compte ni service de clipping externe n'est nécessaire. Si le chat de la VOD est disponible, son activité peut donner un bonus borné aux passages déjà repérés techniquement ; sans chat ou avec trop peu de messages, le classement technique reste inchangé. Le chat n'est pas une prédiction de viralité.
+Après chaque nouveau lot, le clipper génère automatiquement `editorial.md` (à relire) et `editorial.json` (structuré). Aucun compte ni service de clipping externe n'est nécessaire. Si le chat de la VOD est disponible, son activité peut donner un bonus borné aux passages déjà repérés techniquement ; sans chat ou avec trop peu de messages, le classement technique reste inchangé. Le chat n'est pas une prédiction de viralité. Chaque clip reçoit aussi une **note d'autonomie** sur 8 (`scripts/autonomie.py`) : ouverture compréhensible sans le live, fin sur une pensée complète, aucune référence au reste du live (« comme je disais », « le chat »), durée de 20 à 60 s ; « une seule idée » reste à juger au visionnage. Cette note informe la revue, elle ne change ni le classement ni le rendu.
 
 Choisis une catégorie et, si pertinent, le crédit proposé dans les légendes :
 

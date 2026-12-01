@@ -42,6 +42,18 @@ class EditorialTests(unittest.TestCase):
         self.assertIn("@createur", first["brouillons"]["tiktok"]["legende"])
         self.assertNotEqual(first["brouillons"]["instagram"], first["brouillons"]["tiktok"])
         self.assertTrue((self.lot / "editorial.md").exists())
+        self.assertEqual(first["autonomie"]["notes"]["duree"], 0)  # 10 s : trop court pour tenir seul
+        self.assertIn("Autonomie :", (self.lot / "editorial.md").read_text(encoding="utf-8"))
+
+    def test_autonomie(self):
+        import autonomie
+        mots = [{"w": w, "s": float(i)} for i, w in enumerate(("Si tu veux clipper ton live, regarde " * 5).split())]
+        mots.append({"w": "ça.", "s": 35.0})
+        bon = autonomie.noter(mots, 0, 36)
+        self.assertEqual(bon["total_sur_8"], 8)
+        mauvais = autonomie.noter([{"w": "donc", "s": 0.0}, {"w": "comme", "s": 1.0}, {"w": "je", "s": 2.0},
+                                   {"w": "disais", "s": 3.0}, {"w": "et", "s": 4.0}], 0, 5)
+        self.assertLessEqual(mauvais["total_sur_8"], 1)
 
     def test_missing_or_invalid_chat(self):
         absent = editorial.generer(self.lot)
