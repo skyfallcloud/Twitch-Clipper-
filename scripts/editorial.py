@@ -9,6 +9,8 @@ import math
 from pathlib import Path
 import re
 
+from autonomie import noter as noter_autonomie
+
 PROFILS = {
     "general": "Moment autonome, compréhensible sans le live.",
     "gaming": "Action, réaction, surprise ou astuce ; vérifier les spoilers.",
@@ -150,6 +152,7 @@ def generer(lot, *, categorie="general", credit="", droit="a_verifier",
             "fichier": nom, "debut": debut, "fin": fin,
             "score_technique": candidat.get("score_technique"),
             "mots_2_premieres_secondes": len(premiers_mots),
+            "autonomie": noter_autonomie(mots, debut, fin),
             "messages_chat": messages, "activite_chat_relative": signal_chat,
             "transcriptions_similaires": similaires,
             "image_couverture_candidate": couverture if (lot / couverture).is_file() else None,
@@ -169,6 +172,8 @@ def generer(lot, *, categorie="general", credit="", droit="a_verifier",
     for item in resultat["clips"]:
         md += [f"## {item['fichier']}", "",
                f"Score technique : {item['score_technique']} · Mots dans les 2 premières secondes : {item['mots_2_premieres_secondes']}",
+               f"Autonomie : {item['autonomie']['total_sur_8']}/8 (+ « une seule idée » à juger)"
+               + "".join(f" · {r}" for r in item["autonomie"]["raisons"]),
                f"Chat (messages / densité relative) : {item['messages_chat']} / {item['activite_chat_relative']}",
                f"Transcriptions similaires : {item['transcriptions_similaires']}",
                f"Image candidate : {item['image_couverture_candidate']}", ""]
