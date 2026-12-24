@@ -253,6 +253,8 @@ def traiter(args: argparse.Namespace, styles: dict) -> None:
                                                 "couleur_sous_titres", "couleur_mot", "police_titre",
                                                 "police_sous_titres", "resserrer_silences")},
             }
+            if getattr(args, "bornes_exactes", False):
+                clip["bornes_exactes"] = True
             if styles["dossier_polices"]:
                 clip["dossier_polices"] = str(Path(styles["dossier_polices"]).expanduser().resolve())
             propositions = titres_proposes(clip, mots, i + 1)
@@ -285,6 +287,8 @@ def main() -> int:
     lancer.add_argument("source")
     lancer.add_argument("--passage", type=lire_passage, action="append", default=[])
     lancer.add_argument("--titre", action="append", default=[], help="Un titre par passage, dans le même ordre")
+    lancer.add_argument("--bornes-exactes", action="store_true",
+                        help="Garder les timecodes de --passage tels quels (sinon ils sont calés sur la parole)")
     lancer.add_argument("--sortie", type=Path)
     lancer.add_argument("--piste-audio", type=int, default=0)
     sous_titres = lancer.add_mutually_exclusive_group()

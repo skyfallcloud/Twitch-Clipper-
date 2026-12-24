@@ -74,7 +74,7 @@ python3 scripts/clipper.py configurer --couleur-mot '#FFD84D' --police-titre "Ba
 
 ### Des coupes qu’on n’entend pas
 
-Quand la transcription est disponible, chaque clip démarre juste avant le premier mot et finit sur la fin de phrase la plus proche, plus un quart de seconde : un mot n’est jamais coupé. Le calage reste limité (au plus 1 s de blanc retiré au début, 1,5 s en arrière et 2,5 s en avant à la fin) pour ne pas perdre une action sans parole. Les vrais silences d’au moins 1 s, sans parole, sont ramenés à un tiers de seconde, avec un fondu de 12 ms à chaque coupe. `rapport.json` indique les bornes demandées, les bornes retenues et les secondes retirées. Pour garder des bornes exactes, ajoute `"bornes_exactes": true` au clip dans le choix ; pour garder les blancs, `configurer --resserrer-silences non`.
+Quand la transcription est disponible, chaque clip démarre juste avant le premier mot et finit sur la fin de phrase la plus proche, plus un quart de seconde : un mot n’est jamais coupé. Le calage reste limité (au plus 1 s de blanc retiré au début, 1,5 s en arrière et 2,5 s en avant à la fin) pour ne pas perdre une action sans parole. Les vrais silences d’au moins 1 s, sans parole, sont ramenés à un tiers de seconde, avec un fondu de 12 ms à chaque coupe. `rapport.json` indique les bornes demandées, les bornes retenues et les secondes retirées. Pour garder des bornes exactes, ajoute `--bornes-exactes` à `lancer --passage` (ou `"bornes_exactes": true` au clip dans le choix) ; pour garder les blancs, `configurer --resserrer-silences non`.
 
 Pour une vidéo avec parole, prépare le moteur de transcription locale dans un environnement isolé.
 
