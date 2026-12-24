@@ -12,7 +12,7 @@ Ouvre une session qui peut cloner le dépôt, accéder à tes fichiers et exécu
 Je veux essayer Twitch Clipper.
 https://github.com/skyfallcloud/Twitch-Clipper-
 
-Ouvre le dépôt et suis son README et ses consignes de démarrage. Lance le diagnostic de ma machine, puis pose-moi en un seul message les questions sur la source, les moments à privilégier, le nombre et la durée des clips, le cadrage, le titre et ses couleurs, les sous-titres et le dossier de réception. Propose des réglages par défaut.
+Ouvre le dépôt et suis son README et ses consignes de démarrage. Lance le diagnostic de ma machine, puis pose-moi en un seul message les questions sur la source, les moments à privilégier, le nombre et la durée des clips, le cadrage, le titre (police et couleurs), les sous-titres (police et couleur du mot prononcé) et le dossier de réception. Propose des réglages par défaut.
 
 Après mes réponses, lance un premier aperçu en 9:16 et donne-moi le chemin exact du MP4. Si je n’ai pas de vidéo, utilise le MP4 de démonstration inclus. Si tu ne peux pas exécuter de commandes, donne-moi celles à copier dans mon terminal.
 ```
@@ -60,6 +60,21 @@ python3 scripts/clipper.py configurer --dossier-clips "$HOME/Movies/Twitch Clipp
 ```
 
 Sous Windows, utilise par exemple `py -3 scripts/clipper.py configurer --dossier-clips "$HOME\Videos\Twitch Clipper"`. Le profil `config.local.json` est ignoré par Git. `entier` conserve toute l’image sur fond flou. `recadre` remplit la verticale avec un recadrage centré. Les positions du titre sont `haut`, `bas` et `masque`. Les couleurs du titre, du fond et des sous-titres acceptent le format `#RRGGBB`. Le nombre demandé est une cible, et la durée s’applique au repérage automatique. Ton assistant peut tenir compte de la priorité et fournir des timecodes explicites.
+
+### Lisible sur tous les réseaux
+
+Le titre et les sous-titres restent dans la zone sûre commune à TikTok, Reels, Shorts et Snapchat : entre x = 120 et x = 888, et entre y = 288 et y = 1248 sur l’image de 1080 × 1920. Le bandeau-titre commence à y = 300, sur deux lignes au plus (32 caractères par ligne ; `clips.md` signale un titre trop long). Les sous-titres sont centrés vers y = 1150, par groupes de 1 à 3 mots, sans virgule ni point (« ? » et « ! » restent). Le mot prononcé change de couleur.
+
+```bash
+python3 scripts/clipper.py configurer --couleur-mot '#FFD84D' --police-titre "Baloo 2" \
+  --police-sous-titres "Baloo 2" --dossier-polices "$HOME/Polices"
+```
+
+`--couleur-mot sans` garde une couleur unique. Une police doit être installée sur l’ordinateur ou se trouver, en `.ttf` ou `.otf`, dans le dossier `--dossier-polices`. Choisis-la bien grasse, avec tous les accents, et libre de droits (Google Fonts par exemple).
+
+### Des coupes qu’on n’entend pas
+
+Quand la transcription est disponible, chaque clip démarre juste avant le premier mot et finit sur la fin de phrase la plus proche, plus un quart de seconde : un mot n’est jamais coupé. Le calage reste limité (au plus 1 s de blanc retiré au début, 1,5 s en arrière et 2,5 s en avant à la fin) pour ne pas perdre une action sans parole. Les vrais silences d’au moins 1 s, sans parole, sont ramenés à un tiers de seconde, avec un fondu de 12 ms à chaque coupe. `rapport.json` indique les bornes demandées, les bornes retenues et les secondes retirées. Pour garder des bornes exactes, ajoute `--bornes-exactes` à `lancer --passage` (ou `"bornes_exactes": true` au clip dans le choix) ; pour garder les blancs, `configurer --resserrer-silences non`.
 
 Pour une vidéo avec parole, prépare le moteur de transcription locale dans un environnement isolé.
 

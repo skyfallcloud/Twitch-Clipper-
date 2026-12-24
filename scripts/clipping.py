@@ -26,6 +26,18 @@ import time
 
 W, H = 1080, 1920
 PAS = 0.5
+# Zone sûre commune TikTok, Reels, Shorts et Snapchat (valeurs les plus strictes publiées, pour 1080 × 1920) :
+# tout ce qui doit se lire reste entre x = 120 et 888, et entre y = 288 et 1248.
+ZONE = {"gauche": 120, "droite": 888, "haut": 288, "bas": 1248}
+TITRE_HAUT = 300          # bord haut du bandeau-titre
+SOUS_TITRES_BAS = 1190    # bas de la ligne de sous-titres : centre vers y = 1150
+TITRE_CARACTERES = 32     # par ligne, deux lignes au plus
+SOUS_TITRES_CARACTERES = 22
+FONDU = .012              # fondu sonore à chaque coupe, contre le « clic »
+SILENCE_MIN = 1.          # un blanc plus long est resserré…
+SILENCE_GARDE = 1 / 3     # … à un tiers de seconde
+PONCTUATION = ",.;:…"     # retirée des sous-titres ; « ? » et « ! » restent
+POLICE = re.compile(r"[^\W_][\w \-]{0,59}")
 
 
 def executer(args: list[str], cwd: Path | None = None) -> str:
@@ -263,15 +275,33 @@ def valider_choix(data: dict, duration: float) -> list[dict]:
         tags = clip.get("hashtags", [])
         if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
             raise ValueError("hashtags doit être une liste de textes")
-        for key in ("sans_parole_confirme", "apercu_sans_sous_titres"):
+        for key in ("sans_parole_confirme", "apercu_sans_sous_titres", "resserrer_silences", "bornes_exactes"):
             if key in clip and not isinstance(clip[key], bool):
                 raise ValueError(f"{key} doit être un booléen")
+        if clip.get("couleur_mot"):
+            couleur_ass(clip["couleur_mot"])
+        for key in ("police_titre", "police_sous_titres"):
+            if key in clip:
+                police(clip[key], key)
+        if "dossier_polices" in clip and not (isinstance(clip["dossier_polices"], str) and Path(clip["dossier_polices"]).expanduser().is_dir()):
+            raise ValueError("dossier_polices doit être un dossier existant")
         clip["debut"], clip["fin"] = start, min(end, duration)
         clips.append(clip)
     clips.sort(key=lambda c: c["debut"])
     if any(a["fin"] > b["debut"] for a, b in zip(clips, clips[1:])):
         raise ValueError("Les clips se chevauchent ; corriger la sélection")
     return clips
+
+
+def caler(clips: list[dict], mots: list[dict], duration: float) -> list[dict]:
+    """Bornes calées sur la parole, sans créer de chevauchement entre deux clips du lot."""
+    result = []
+    for clip in clips:
+        clip = ajuster_bornes(clip, mots, duration)
+        if result and clip["debut"] < result[-1]["fin"]:
+            clip = {**clip, "debut": result[-1]["fin"]}
+        result.append(clip)
+    return result
 
 
 def taux_sortie(meta: dict, fps: str) -> str:
@@ -282,8 +312,40 @@ def taux_sortie(meta: dict, fps: str) -> str:
     return fps
 
 
-def sous_titres(clip: dict, mots: list[dict]) -> list[dict]:
+def nettoyer(mot: str) -> str:
+    """Retirer virgules, points et points de suspension en bord de mot ; garder « ? », « ! », apostrophes et traits d'union."""
+    return mot.strip().strip(PONCTUATION).strip()
+
+
+def fin_de_phrase(mot: str) -> bool:
+    return mot.rstrip().endswith((".", "?", "!", "…"))
+
+
+def correspondance(segments: list[tuple[float, float]]):
+    """Temps dans le clip (avant resserrage) → temps dans le fichier rendu. Un instant tombé dans un blanc retiré
+    va au début du segment suivant (début de mot) ou à la fin du précédent (fin de mot)."""
+    def convertir(t: float, fin: bool = False) -> float:
+        retire, precedent = 0., None
+        for a, b in segments:
+            if precedent is not None:
+                retire += a - precedent
+            if t < a:
+                if fin and precedent is not None:
+                    return precedent - (retire - (a - precedent))
+                return a - retire
+            if t <= b:
+                return t - retire
+            precedent = b
+        return segments[-1][1] - retire
+    return convertir
+
+
+def sous_titres(clip: dict, mots: list[dict], segments: list[tuple[float, float]] | None = None) -> list[dict]:
     duration = clip["fin"] - clip["debut"]
+    if segments is None:
+        segments = [(0., duration)]
+    rendu = sum(b - a for a, b in segments)
+    convertir = correspondance(segments)
     if "sous_titres" in clip:
         entries = clip["sous_titres"]
         if not isinstance(entries, list):
@@ -301,7 +363,14 @@ def sous_titres(clip: dict, mots: list[dict]) -> list[dict]:
             result.append({"debut": a, "fin": min(b, duration), "texte": text})
             previous = b
         return result
-    words = [m for m in mots if m["e"] > clip["debut"] and m["s"] < clip["fin"]]
+    words = []
+    for m in mots:
+        if m["e"] > clip["debut"] and m["s"] < clip["fin"]:
+            propre = nettoyer(m["w"])
+            if propre:
+                s = convertir(max(0., m["s"] - clip["debut"]))
+                e = convertir(min(duration, m["e"] - clip["debut"]), fin=True)
+                words.append({"w": propre, "s": s, "e": max(e, s), "fin_phrase": fin_de_phrase(m["w"])})
     result, i = [], 0
     while i < len(words):
         packet = [words[i]]
@@ -309,16 +378,17 @@ def sous_titres(clip: dict, mots: list[dict]) -> list[dict]:
         while i < len(words):
             # Ne jamais commencer une ligne par « 'ai » ou « -ce » : ces fragments restent avec le mot précédent.
             rattache = words[i]["w"][0] in "'’-"
-            if not rattache and (len(packet) >= 3 or words[i]["s"] - packet[-1]["e"] > .5
-                                 or len(joindre(packet + [words[i]])) > 30):
+            if not rattache and (len(packet) >= 3 or packet[-1]["fin_phrase"] or words[i]["s"] - packet[-1]["e"] > .5
+                                 or len(joindre(packet + [words[i]])) > SOUS_TITRES_CARACTERES):
                 break
             packet.append(words[i])
             i += 1
-        start = max(0., packet[0]["s"] - clip["debut"])
-        following = words[i]["s"] - clip["debut"] if i < len(words) else duration
-        end = min(duration, following, packet[-1]["e"] - clip["debut"] + .2)
+        start = packet[0]["s"]
+        following = words[i]["s"] if i < len(words) else rendu
+        end = min(rendu, following, packet[-1]["e"] + .2)
         if end > start:
-            result.append({"debut": start, "fin": end, "texte": joindre(packet)})
+            result.append({"debut": start, "fin": end, "texte": joindre(packet),
+                           "mots": [{"w": m["w"], "s": m["s"], "e": m["e"]} for m in packet]})
     return result
 
 
@@ -342,38 +412,184 @@ def couleur_ass(value: str, alpha: str = "00") -> str:
     return f"&H{alpha}{value[5:7]}{value[3:5]}{value[1:3]}".upper()
 
 
-def ecrire_sous_titres(base: Path, clip: dict, entries: list[dict]) -> None:
+def police(value, label: str) -> str:
+    if not isinstance(value, str) or not POLICE.fullmatch(value):
+        raise ValueError(f"{label} : nom de police attendu (lettres, chiffres, espaces, tirets ; 60 caractères au plus)")
+    return value
+
+
+def titre_lignes(text: str) -> tuple[list[str], int]:
+    """Deux lignes au plus, coupées à l'espace le plus proche du milieu, et une taille qui tient dans la zone sûre."""
+    text = " ".join(text.split())
+    if len(text) <= TITRE_CARACTERES or " " not in text:
+        lignes = [text]
+    else:
+        milieu = len(text) / 2
+        coupe = min((i for i, c in enumerate(text) if c == " "), key=lambda i: abs(i - milieu))
+        lignes = [text[:coupe], text[coupe + 1:]]
+    largeur = ZONE["droite"] - ZONE["gauche"]
+    taille = max(36, min(64, math.floor(largeur / (.58 * max(len(l) for l in lignes)))))
+    return lignes, taille
+
+
+def mots_ass(mots: list[dict], actif: int, couleur: str) -> str:
+    texte = ""
+    for k, m in enumerate(mots):
+        mot = texte_ass(m["w"])
+        if k == actif:
+            mot = "{\\1c&H" + couleur[4:] + "&}" + mot + "{\\r}"
+        texte += mot if not texte or m["w"][0] in "'’-" else " " + mot
+    return texte
+
+
+def ecrire_sous_titres(base: Path, clip: dict, entries: list[dict], duree: float | None = None) -> dict:
     position = clip.get("position_titre", "haut")
     if position not in ("haut", "bas", "masque"):
         raise ValueError("Position du titre attendue : haut, bas ou masque")
+    duree = clip["fin"] - clip["debut"] if duree is None else duree
     couleur_titre = couleur_ass(clip.get("couleur_titre", "#FFFFFF"))
     fond_titre = couleur_ass(clip.get("fond_titre", "#000000"), "35")
     couleur_sous_titres = couleur_ass(clip.get("couleur_sous_titres", "#FFFFFF"))
-    alignement, marge_titre, marge_sous_titres = (2, 285, 465) if position == "bas" else (8, 200, 470)
+    couleur_mot = clip.get("couleur_mot", "")
+    couleur_mot = couleur_ass(couleur_mot) if couleur_mot else ""
+    police_titre = police(clip.get("police_titre", "Arial"), "police_titre")
+    police_mots = police(clip.get("police_sous_titres", "Arial"), "police_sous_titres")
+    marge_g, marge_d = ZONE["gauche"], W - ZONE["droite"]
+    bandeau = clip.get("bandeau") if position != "masque" else ""
+    lignes, taille = titre_lignes(bandeau) if bandeau else ([], 64)
+    contour = 8  # le fond du bandeau déborde du texte de cette marge
+    hauteur_titre = round(len(lignes) * taille * 1.2) + 2 * contour
+    if position == "bas":
+        # Bandeau posé sur le bas de la zone sûre, sous-titres juste au-dessus.
+        alignement, marge_titre = 2, H - ZONE["bas"] + contour
+        marge_sous_titres = H - ZONE["bas"] + (hauteur_titre + 24 if lignes else 0)
+    else:
+        alignement, marge_titre, marge_sous_titres = 8, TITRE_HAUT + contour, H - SOUS_TITRES_BAS
     lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
         "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Mots,Arial,64,{couleur_sous_titres},{couleur_sous_titres},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,0,2,100,180,{marge_sous_titres},1",
-        f"Style: Bandeau,Arial,64,{couleur_titre},{couleur_titre},{fond_titre},{fond_titre},-1,0,0,0,100,100,0,0,3,8,0,{alignement},100,180,{marge_titre},1",
+        f"Style: Mots,{police_mots},64,{couleur_sous_titres},{couleur_sous_titres},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,0,2,{marge_g},{marge_d},{marge_sous_titres},1",
+        f"Style: Bandeau,{police_titre},{taille},{couleur_titre},{couleur_titre},{fond_titre},{fond_titre},-1,0,0,0,100,100,0,0,3,{contour},0,{alignement},{marge_g},{marge_d},{marge_titre},1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
-    if clip.get("bandeau") and position != "masque":
-        lines.append(f"Dialogue: 1,{temps(0, True)},{temps(clip['fin'] - clip['debut'], True)},Bandeau,,0,0,0,,{texte_ass(clip['bandeau'])}")
+    if lignes:
+        texte = "\\N".join(texte_ass(l) for l in lignes)
+        lines.append(f"Dialogue: 1,{temps(0, True)},{temps(duree, True)},Bandeau,,0,0,0,,{texte}")
     srt = []
     for i, entry in enumerate(entries, 1):
         a, b, text = entry["debut"], entry["fin"], entry["texte"]
-        lines.append(f"Dialogue: 0,{temps(a, True)},{temps(b, True)},Mots,,0,0,0,,{texte_ass(text)}")
+        mots = entry.get("mots")
+        if couleur_mot and mots and len(mots) > 1 and not any(" " in m["w"] for m in mots):
+            # Le mot prononcé change de couleur : un événement par mot, même ligne.
+            for k, m in enumerate(mots):
+                debut_k = a if k == 0 else max(a, m["s"])
+                fin_k = b if k + 1 == len(mots) else min(b, mots[k + 1]["s"])
+                if fin_k > debut_k:
+                    lines.append(f"Dialogue: 0,{temps(debut_k, True)},{temps(fin_k, True)},Mots,,0,0,0,,{mots_ass(mots, k, couleur_mot)}")
+        else:
+            lines.append(f"Dialogue: 0,{temps(a, True)},{temps(b, True)},Mots,,0,0,0,,{texte_ass(text)}")
         srt.append(f"{i}\n{temps(a)} --> {temps(b)}\n{text}\n")
     base.with_suffix(".ass").write_text("\n".join(lines) + "\n", encoding="utf-8")
     base.with_suffix(".srt").write_text("\n".join(srt), encoding="utf-8")
+    return {"titre_lignes": len(lignes), "titre_taille": taille,
+            "titre_trop_long": bool(lignes) and max(len(l) for l in lignes) > TITRE_CARACTERES}
 
 
-def graphe(clip: dict, rate: str, ass: str) -> str:
-    prefix = f"[0:v:0]fps={rate},setsar=1"
+def ajuster_bornes(clip: dict, mots: list[dict], duration: float) -> dict:
+    """Ne jamais couper un mot : le clip démarre juste avant le premier mot et finit sur une fin de phrase
+    (ou la fin du dernier mot), plus un quart de seconde. Déplacement limité pour ne pas perdre une action
+    sans parole : au plus 1 s de blanc retiré au début, 1,5 s en arrière et 2,5 s en avant à la fin.
+    Sans effet avec bornes_exactes=true ou des sous-titres corrigés (leurs temps dépendent du début)."""
+    if clip.get("bornes_exactes") or "sous_titres" in clip or not mots:
+        return clip
+    debut, fin = clip["debut"], clip["fin"]
+    dedans = [i for i, m in enumerate(mots) if m["e"] > debut and m["s"] < fin]
+    if not dedans:
+        return clip
+    i0, i1 = dedans[0], dedans[-1]
+    w0 = mots[i0]
+    nouveau_debut = debut
+    if w0["s"] < debut or 0 < w0["s"] - debut <= SILENCE_MIN + .15:
+        nouveau_debut = w0["s"] - .15
+        if i0 > 0:
+            nouveau_debut = max(nouveau_debut, mots[i0 - 1]["e"] + .02)
+    phrases = [j for j in range(len(mots)) if fin_de_phrase(mots[j]["w"]) and fin - 1.5 <= mots[j]["e"] <= fin + 2.5
+               and mots[j]["s"] >= nouveau_debut]
+    if phrases:
+        j = min(phrases, key=lambda j: abs(mots[j]["e"] - fin))
+    elif mots[i1]["e"] > fin:
+        j = i1  # un mot coupé par la fin : on le garde entier
+    else:
+        j = None
+    nouvelle_fin = fin
+    if j is not None:
+        nouvelle_fin = mots[j]["e"] + .25
+        if j + 1 < len(mots):
+            nouvelle_fin = max(mots[j]["e"], min(nouvelle_fin, mots[j + 1]["s"] - .02))
+    nouveau_debut, nouvelle_fin = max(0., round(nouveau_debut, 3)), min(duration, round(nouvelle_fin, 3))
+    if nouvelle_fin - nouveau_debut < .5 or (nouveau_debut, nouvelle_fin) == (debut, fin):
+        return clip
+    return {**clip, "debut": nouveau_debut, "fin": nouvelle_fin, "bornes_demandees": [debut, fin]}
+
+
+def silences(video: Path, clip: dict, piste: int) -> list[tuple[float, float]]:
+    """Vrais silences (−35 dB pendant au moins SILENCE_MIN), en secondes depuis le début du clip."""
+    duree = clip["fin"] - clip["debut"]
+    out = ff("-ss", str(clip["debut"]), "-t", str(duree), "-i", str(video), "-map", f"0:a:{piste}", "-vn",
+             "-af", f"silencedetect=n=-35dB:d={SILENCE_MIN}", "-f", "null", "-")
+    debuts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", out)]
+    fins = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", out)]
+    fins += [duree] * (len(debuts) - len(fins))
+    return [(max(0., a), min(duree, b)) for a, b in zip(debuts, fins)]
+
+
+def segments_gardes(clip: dict, mots: list[dict], blancs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Parties gardées : un blanc d'au moins SILENCE_MIN, sans parole, est ramené à SILENCE_GARDE (moitié de chaque côté).
+    Les blancs du tout début et de la toute fin ne sont pas touchés ici (ajuster_bornes s'en charge)."""
+    duree = clip["fin"] - clip["debut"]
+    if clip.get("resserrer_silences") is False or "sous_titres" in clip:
+        return [(0., duree)]
+    paroles = [(m["s"] - clip["debut"], m["e"] - clip["debut"]) for m in mots
+               if m["e"] > clip["debut"] and m["s"] < clip["fin"]]
+    segments, curseur = [], 0.
+    for a, b in blancs:
+        if a <= .05 or b >= duree - .05 or b - a < SILENCE_MIN:
+            continue
+        if any(s < b - .05 and e > a + .05 for s, e in paroles):
+            continue  # la machine n'a pas entendu de silence ici : on garde
+        garde = SILENCE_GARDE / 2
+        segments.append((curseur, round(a + garde, 3)))
+        curseur = round(b - garde, 3)
+    segments.append((curseur, duree))
+    return [(a, b) for a, b in segments if b - a > .05]
+
+
+def graphe(clip: dict, rate: str, ass: str, segments: list[tuple[float, float]] | None = None,
+           piste: int | None = None, polices: str | None = None) -> str:
+    duree = clip["fin"] - clip["debut"]
+    segments = segments or [(0., duree)]
+    sous_titres_filtre = f"ass={ass}" + (f":fontsdir={polices}" if polices else "")
+    parties, sorties = [], []
+    for k, (a, b) in enumerate(segments):
+        parties.append(f"[0:v:0]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{k}]")
+        sorties.append(f"[v{k}]")
+        if piste is not None:
+            longueur = b - a
+            parties.append(f"[0:a:{piste}]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS,"
+                           f"afade=t=in:d={FONDU},afade=t=out:st={max(0., longueur - FONDU):.3f}:d={FONDU}[a{k}]")
+            sorties.append(f"[a{k}]")
+    n = len(segments)
+    parties.append("".join(sorties) + f"concat=n={n}:v=1:a={1 if piste is not None else 0}[vc]" + ("[ac]" if piste is not None else ""))
+    prefix = f"[vc]fps={rate},setsar=1"
     if clip.get("cadrage", "entier") == "entier":
-        return (prefix + f",split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=28,eq=brightness=-0.18[fond];"
-                f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[avant];"
-                f"[fond][avant]overlay=(W-w)/2:(H-h)/2,ass={ass},format=yuv420p[v]")
-    x, y = clip.get("ancrage_x", .5), clip.get("ancrage_y", .5)
-    return prefix + f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}:(iw-ow)*{x}:(ih-oh)*{y},ass={ass},format=yuv420p[v]"
+        video = (prefix + f",split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=28,eq=brightness=-0.18[fond];"
+                 f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[avant];"
+                 f"[fond][avant]overlay=(W-w)/2:(H-h)/2,{sous_titres_filtre},format=yuv420p[v]")
+    else:
+        x, y = clip.get("ancrage_x", .5), clip.get("ancrage_y", .5)
+        video = prefix + f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}:(iw-ow)*{x}:(ih-oh)*{y},{sous_titres_filtre},format=yuv420p[v]"
+    parties.append(video)
+    if piste is not None:
+        parties.append("[ac]loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+    return ";".join(parties)
 
 
 def rendre(video: Path, dossier: Path, choix_path: Path, fps: str, final: bool, valide: bool) -> dict:
@@ -387,14 +603,17 @@ def rendre(video: Path, dossier: Path, choix_path: Path, fps: str, final: bool, 
     transcript = lire_json(dossier / "transcription.json")
     words = valider_mots(transcript, meta["duree"])
     rate = taux_sortie(meta, fps)
-    captions = [sous_titres(c, words) for c in clips]
+    clips = caler(clips, words, meta["duree"])
+    piste = analysis["piste_audio"] if meta["audio"] else None
+    plans = [segments_gardes(c, words, silences(video, c, piste) if piste is not None else []) for c in clips]
+    captions = [sous_titres(c, words, plan) for c, plan in zip(clips, plans)]
     for clip, entries in zip(clips, captions):
         if not entries and clip.get("sans_parole_confirme") is not True:
             if not final and clip.get("apercu_sans_sous_titres") is True:
                 continue
             raise ValueError("Sous-titres absents : compléter la transcription, fournir sous_titres dans le choix, "
                              "ou confirmer sans_parole_confirme=true après écoute")
-    signature = hashlib.sha256(json.dumps({"source": source, "clips": clips, "sous_titres": captions, "fps": rate,
+    signature = hashlib.sha256(json.dumps({"source": source, "clips": clips, "sous_titres": captions, "fps": rate, "segments": plans,
         "piste_audio": analysis["piste_audio"]}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if final:
         if not valide:
@@ -415,36 +634,47 @@ def rendre(video: Path, dossier: Path, choix_path: Path, fps: str, final: bool, 
     # Construire dans un dossier temporaire puis déplacer seulement un lot terminé.
     with tempfile.TemporaryDirectory(prefix=".rendu-", dir=dossier) as temp:
         stage = Path(temp)
-        for i, (clip, entries) in enumerate(zip(clips, captions), 1):
+        for i, (clip, entries, plan) in enumerate(zip(clips, captions, plans), 1):
             name = f"short-{i:02d}"
-            ecrire_sous_titres(stage / name, clip, entries)
+            duree_rendue = round(sum(b - a for a, b in plan), 3)
+            infos = ecrire_sous_titres(stage / name, clip, entries, duree_rendue)
+            polices = None
+            if clip.get("dossier_polices"):
+                polices = "polices"
+                (stage / polices).mkdir(exist_ok=True)
+                for fichier in Path(clip["dossier_polices"]).expanduser().iterdir():
+                    if fichier.suffix.lower() in (".ttf", ".otf") and fichier.is_file():
+                        shutil.copyfile(fichier, stage / polices / fichier.name)
             args = ["-n", "-ss", str(clip["debut"]), "-t", str(clip["fin"] - clip["debut"]), "-i", str(video.resolve()),
-                    "-filter_complex_threads", "1", "-filter_complex", graphe(clip, rate, name + ".ass"), "-map", "[v]"]
+                    "-filter_complex_threads", "1", "-filter_complex", graphe(clip, rate, name + ".ass", plan, piste, polices),
+                    "-map", "[v]"]
             if meta["audio"]:
-                args += ["-map", f"0:a:{analysis['piste_audio']}", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
-                         "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
+                args += ["-map", "[a]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
             args += ["-map_metadata", "-1", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast" if not final else "medium",
                      "-crf", "20", "-movflags", "+faststart", name + ".mp4"]
             ff(*args, cwd=stage)
             output = sonder(stage / (name + ".mp4"))
             if (output["largeur"], output["hauteur"], output["codec"]) != (W, H, "h264"):
                 raise ValueError("Métadonnées de sortie non conformes")
-            if abs(output["fps"] - float(Fraction(rate))) > .1 or abs(output["duree"] - (clip["fin"] - clip["debut"])) > .25:
+            if abs(output["fps"] - float(Fraction(rate))) > .1 or abs(output["duree"] - duree_rendue) > .25:
                 raise ValueError("Fréquence ou durée de sortie non conforme")
             if bool(output["audio"]) != bool(meta["audio"]) or (output["audio"] and output["audio"][0].get("codec_name") != "aac"):
                 raise ValueError("Piste audio de sortie non conforme")
             ff("-v", "error", "-xerror", "-i", name + ".mp4", "-f", "null", "-", cwd=stage)
             for label, fraction in (("debut", .05), ("milieu", .5), ("fin", .95)):
-                ff("-n", "-ss", str((clip["fin"] - clip["debut"]) * fraction), "-i", name + ".mp4", "-frames:v", "1",
+                ff("-n", "-ss", str(duree_rendue * fraction), "-i", name + ".mp4", "-frames:v", "1",
                    "-vf", "scale=360:-2", f"{name}-{label}.jpg", cwd=stage)
             report["clips"].append({"fichier": name + ".mp4", "duree": output["duree"], "fps": output["fps"],
                 "audio": bool(output["audio"]), "sous_titres": len(entries),
                 "sous_titres_a_verifier": not entries and clip.get("sans_parole_confirme") is not True,
-                "decodage_complet": True})
+                "decodage_complet": True, "debut": clip["debut"], "fin": clip["fin"],
+                "bornes_demandees": clip.get("bornes_demandees"), "blancs_resserres": len(plan) - 1,
+                "secondes_retirees": round(clip["fin"] - clip["debut"] - duree_rendue, 3),
+                "zone_sure": dict(ZONE), **infos})
         report["verification_automatique"] = "metadonnees_et_decodage_ok"
         report["temps_secondes"] = round(time.monotonic() - t0, 2)
         ecrire_json(stage / "rapport.json", report)
-        ecrire_json(stage / "choix-utilise.json", choices)
+        ecrire_json(stage / "choix-utilise.json", {**choices, "clips": clips})
         md = ["# Clips verticaux", "", "Valider chaque vidéo complète : narration, sous-titres, cadrage, son et lecture smartphone.", ""]
         for i, clip in enumerate(clips, 1):
             md += [f"## short-{i:02d}.mp4", f"Titre : {clip.get('titre', '')}", f"Description : {clip.get('description', '')}",
@@ -453,6 +683,8 @@ def rendre(video: Path, dossier: Path, choix_path: Path, fps: str, final: bool, 
                 md += ["Titres proposés", ""] + [
                     f"{numero}. {titre}" for numero, titre in enumerate(clip["propositions_titre"], 1)
                 ] + [""]
+            if report["clips"][i - 1]["titre_trop_long"]:
+                md += [f"Titre trop long pour deux lignes de {TITRE_CARACTERES} caractères : le raccourcir.", ""]
             if report["clips"][i - 1]["sous_titres_a_verifier"]:
                 md += ["Cet aperçu est dépourvu de sous-titres. Vérifier s’il contient de la parole.", ""]
         (stage / "clips.md").write_text("\n".join(md), encoding="utf-8")

@@ -25,6 +25,11 @@ DEFAUTS = {
     "couleur_titre": "#FFFFFF",
     "fond_titre": "#17243A",
     "couleur_sous_titres": "#FFFFFF",
+    "couleur_mot": "#FFD84D",
+    "police_titre": "Arial",
+    "police_sous_titres": "Arial",
+    "dossier_polices": "",
+    "resserrer_silences": True,
     "cadrage": "entier",
     "langue": "fr",
     "sous_titres": "automatiques",
@@ -42,6 +47,11 @@ def options_style(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--couleur-titre", metavar="#RRGGBB")
     parser.add_argument("--fond-titre", metavar="#RRGGBB")
     parser.add_argument("--couleur-sous-titres", metavar="#RRGGBB")
+    parser.add_argument("--couleur-mot", metavar="#RRGGBB|sans", help="Couleur du mot prononcé dans les sous-titres ; « sans » pour la désactiver")
+    parser.add_argument("--police-titre", help="Nom de la police du titre (installée, ou dans --dossier-polices)")
+    parser.add_argument("--police-sous-titres", help="Nom de la police des sous-titres")
+    parser.add_argument("--dossier-polices", help="Dossier contenant les fichiers .ttf ou .otf des polices choisies")
+    parser.add_argument("--resserrer-silences", choices=("oui", "non"), help="Ramener à 1/3 s les vrais silences d'au moins 1 s")
     parser.add_argument("--cadrage", choices=("entier", "recadre"))
     parser.add_argument("--langue", choices=("fr", "en", "auto"))
     parser.add_argument("--sous-titres", choices=("automatiques", "sans"))
@@ -56,6 +66,10 @@ def profil(args: argparse.Namespace) -> dict:
     if not isinstance(regles, dict) or regles.keys() - DEFAUTS.keys():
         raise ValueError("Configuration locale invalide")
     options = {key: getattr(args, key, None) for key in DEFAUTS}
+    if options.get("couleur_mot") == "sans":
+        options["couleur_mot"] = ""
+    if options.get("resserrer_silences") is not None:
+        options["resserrer_silences"] = options["resserrer_silences"] == "oui"
     valeurs = {**DEFAUTS, **regles, **{key: val for key, val in options.items() if val is not None}}
     nombre = valeurs["nombre_clips"]
     if type(nombre) is not int or not 1 <= nombre <= 50:
@@ -64,6 +78,14 @@ def profil(args: argparse.Namespace) -> dict:
         raise ValueError("Choisir une durée entre 3 et 180 secondes")
     for key in ("couleur_titre", "fond_titre", "couleur_sous_titres"):
         clipping.couleur_ass(valeurs[key])
+    if valeurs["couleur_mot"]:
+        clipping.couleur_ass(valeurs["couleur_mot"])
+    for key in ("police_titre", "police_sous_titres"):
+        clipping.police(valeurs[key], key)
+    if not isinstance(valeurs["resserrer_silences"], bool):
+        raise ValueError("resserrer_silences doit valoir true ou false")
+    if valeurs["dossier_polices"] and not Path(valeurs["dossier_polices"]).expanduser().is_dir():
+        raise ValueError("Dossier de polices introuvable")
     for key, choices in (
         ("position_titre", ("haut", "bas", "masque")),
         ("cadrage", ("entier", "recadre")),
@@ -227,9 +249,14 @@ def traiter(args: argparse.Namespace, styles: dict) -> None:
                 "debut": start, "fin": end,
                 "sans_parole_confirme": sans_sous_titres or not meta["audio"],
                 "apercu_sans_sous_titres": True,
-                **{key: styles[key] for key in ("cadrage", "position_titre", "couleur_titre",
-                                                "fond_titre", "couleur_sous_titres")},
+                **{key: styles[key] for key in ("cadrage", "position_titre", "couleur_titre", "fond_titre",
+                                                "couleur_sous_titres", "couleur_mot", "police_titre",
+                                                "police_sous_titres", "resserrer_silences")},
             }
+            if getattr(args, "bornes_exactes", False):
+                clip["bornes_exactes"] = True
+            if styles["dossier_polices"]:
+                clip["dossier_polices"] = str(Path(styles["dossier_polices"]).expanduser().resolve())
             propositions = titres_proposes(clip, mots, i + 1)
             titre = args.titre[i] if i < len(args.titre) else ("À toi de jouer" if demo else propositions[0])
             clip.update(titre=titre, bandeau=titre, propositions_titre=propositions)
@@ -260,6 +287,8 @@ def main() -> int:
     lancer.add_argument("source")
     lancer.add_argument("--passage", type=lire_passage, action="append", default=[])
     lancer.add_argument("--titre", action="append", default=[], help="Un titre par passage, dans le même ordre")
+    lancer.add_argument("--bornes-exactes", action="store_true",
+                        help="Garder les timecodes de --passage tels quels (sinon ils sont calés sur la parole)")
     lancer.add_argument("--sortie", type=Path)
     lancer.add_argument("--piste-audio", type=int, default=0)
     sous_titres = lancer.add_mutually_exclusive_group()

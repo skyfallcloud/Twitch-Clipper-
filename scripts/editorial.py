@@ -140,7 +140,8 @@ def generer(lot, *, categorie="general", credit="", droit="a_verifier",
                       and len(tokens & t) / len(tokens | t) >= .75]
         tokens_precedents.append((i, tokens))
         premiers_mots = [m for m in mots if debut <= m["s"] < min(fin, debut + 2)]
-        candidat = candidats.get((round(debut, 3), round(fin, 3)), {})
+        bornes = clip.get("bornes_demandees") or [debut, fin]  # le rendu cale les bornes sur la parole
+        candidat = candidats.get((round(bornes[0], 3), round(bornes[1], 3)), {})
         messages = compter(offsets, debut, fin) if offsets is not None else None
         densite = messages / (fin - debut) if messages is not None and fin > debut else None
         signal_chat = round(densite / moyenne_chat, 2) if densite is not None and moyenne_chat else None
